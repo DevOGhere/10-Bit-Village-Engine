@@ -60,9 +60,9 @@ flowchart LR
     C --> F[Passers-by can read<br>the newest 12 graves]
 ```
 
-- A life lasts **7,000 ticks**, roughly 20 hours at the live pace of about 350 ticks an hour.
-- Ages are staggered from the start, so there is **a death about every 70 ticks** (around 12
-  minutes) and never a single wave that wipes the village.
+- A life lasts **7,000 ticks**, somewhere around 14 to 20 hours at the live pace of roughly 350 to 500 ticks an hour.
+- Ages are staggered from the start, so there is **a death about every 70 ticks** (every
+  8 to 12 minutes) and never a single wave that wipes the village.
 - The heir keeps its parent's place and genome, except for **one flipped bit** in one trait.
 - The viewer remembers the last 100 deaths. The villagers can read only the newest 12.
 
