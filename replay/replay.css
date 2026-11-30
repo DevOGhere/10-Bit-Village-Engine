@@ -36,6 +36,9 @@ h2 { font-size: 13px; margin: 16px 0 6px 0; color: #9aa0ac; text-transform: uppe
     border-radius: 8px;
     background: #1c1f27;
     image-rendering: pixelated;
+    /* 32x24 tiles drawn at 512x384, shown as large as the window allows */
+    width: min(95%, calc((100vh - 140px) * 4 / 3));
+    height: auto;
     box-shadow: 0 8px 28px rgba(0,0,0,0.45);
 }
 
@@ -141,7 +144,7 @@ h2 { font-size: 13px; margin: 16px 0 6px 0; color: #9aa0ac; text-transform: uppe
 #pulse { margin-bottom: 4px; }
 #pulseCounts { display: flex; gap: 6px; flex-wrap: wrap; }
 .pulseStat {
-    flex: 1; min-width: 70px; text-align: center;
+    flex: 1; min-width: 56px; text-align: center;
     background: #1c1f27; border: 1px solid #2a2d36; border-radius: 8px;
     padding: 6px 4px;
 }
@@ -221,3 +224,17 @@ h2 { font-size: 13px; margin: 16px 0 6px 0; color: #9aa0ac; text-transform: uppe
     padding: 8px 16px; font-size: 13px; font-weight: 700; cursor: pointer; margin-top: 4px;
 }
 #introDismiss:hover { filter: brightness(1.1); }
+
+/* ---- graveyard ---- */
+#graveList {
+    font-size: 11.5px; max-height: 180px; min-height: 60px; flex-shrink: 0; overflow-y: auto;
+    border: 1px solid #2a2d36; border-radius: 4px; padding: 6px;
+}
+#graveList:empty::after { content: "nobody has died yet"; color: #9aa0ac; }
+.grave { padding: 4px 6px; border-left: 3px solid #9aa0ac; margin-bottom: 4px; cursor: pointer; border-radius: 4px; }
+.grave.old { opacity: 0.55; }
+.grave.selected { outline: 1px solid #ffd166; opacity: 1; }
+.graveHead { color: #9aa0ac; font-size: 10.5px; }
+.graveWords { color: #dfe2e8; font-style: italic; }
+.pulseStat.DEATHS .num { color: #9aa0ac; }
+#sidebar > #log { min-height: 220px; flex-shrink: 0; }

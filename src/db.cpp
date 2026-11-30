@@ -119,7 +119,7 @@ void Database::init_schema() {
 
         "CREATE TABLE IF NOT EXISTS LifeEvents ("
         "   run_id TEXT, tick INTEGER, villager_id INTEGER, generation INTEGER,"
-        "   genome_before INTEGER, genome_after INTEGER, last_words TEXT);"
+        "   genome_before INTEGER, genome_after INTEGER, last_words TEXT, x INTEGER, y INTEGER);"
         "CREATE TABLE IF NOT EXISTS WorldDigest ("
         "   run_id TEXT,"
         "   tick INTEGER,"
@@ -232,6 +232,9 @@ void Database::init_schema() {
     // init()'s all-zero "every tile available" default) -- correct behavior, not a migration
     // hazard.
     ensure_column("EngineCheckpoint", "food_tile_regrow_tick", "BLOB");
+    // Death position, for the viewer's graveyard. NULL on rows written before this column existed.
+    ensure_column("LifeEvents", "x", "INTEGER");
+    ensure_column("LifeEvents", "y", "INTEGER");
 }
 
 void Database::ensure_column(const std::string& table, const std::string& column,
@@ -841,9 +844,10 @@ bool Database::backup_to(const std::string& dest_path) {
 
 namespace tbv {
 void Database::log_life_event(const std::string& run_id, uint64_t tick, VillagerID v, uint64_t generation,
-                              uint16_t genome_before, uint16_t genome_after, const std::string& last_words) {
-    const char* sql = "INSERT INTO LifeEvents (run_id, tick, villager_id, generation, genome_before, genome_after, last_words)"
-                      " VALUES (?, ?, ?, ?, ?, ?, ?);";
+                              uint16_t genome_before, uint16_t genome_after, const std::string& last_words,
+                              uint16_t x, uint16_t y) {
+    const char* sql = "INSERT INTO LifeEvents (run_id, tick, villager_id, generation, genome_before, genome_after, last_words, x, y)"
+                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);";
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) return;
     sqlite3_bind_text(stmt, 1, run_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -853,6 +857,8 @@ void Database::log_life_event(const std::string& run_id, uint64_t tick, Villager
     sqlite3_bind_int(stmt, 5, genome_before);
     sqlite3_bind_int(stmt, 6, genome_after);
     sqlite3_bind_text(stmt, 7, last_words.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 8, x);
+    sqlite3_bind_int(stmt, 9, y);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
 }

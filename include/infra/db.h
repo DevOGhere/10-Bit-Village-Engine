@@ -70,7 +70,8 @@ public:
 
     // V4 Phase 2: one row per death (generation just ended, genome before/after the heir's 1-bit flip).
     void log_life_event(const std::string& run_id, uint64_t tick, VillagerID v, uint64_t generation,
-                        uint16_t genome_before, uint16_t genome_after, const std::string& last_words);
+                        uint16_t genome_before, uint16_t genome_after, const std::string& last_words,
+                        uint16_t x, uint16_t y);
 
     void log_world_digest(const std::string& run_id, uint64_t tick, uint64_t seed,
                            uint64_t world_hash, int belief_count, int coined_terms,

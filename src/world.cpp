@@ -172,7 +172,7 @@ void WorldState::process_deaths() {
         holding_food[v] = 0;
         last_dream_tick[v] = current_tick;
         if (db) db->log_life_event(run_id, current_tick, v, generation(v, current_tick, L), g_before,
-                                   genomes[v].pack(), words);
+                                   genomes[v].pack(), words, pos_x[v], pos_y[v]);
     }
 }
 

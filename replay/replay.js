@@ -77,6 +77,130 @@ function terrainAt(x, y) {
     return "grass";
 }
 
+// ---- graveyard ----
+// The viewer keeps the newest GRAVE_LIMIT deaths. Only the newest ENGINE_MARKERS of them are still
+// stones the villagers can read (engine MAX_GRAVES); older ones are drawn faded, as memorial only.
+const GRAVE_LIMIT = 100;
+const ENGINE_MARKERS = 12;
+const FRESH_MS = 8000;
+let graves = []; // oldest first: { tick, vid, gen, x, y, words, freshUntil }
+const graveKeys = new Set();
+let selectedGrave = null;
+// 9x10 pixel headstone: o outline, s stone, h highlight, c carved cross, g grass tuft
+const STONE_ART = [
+    "..ooooo..",
+    ".ohhssso.",
+    "ohsscssso",
+    "ohscccsso",
+    "ohsscssso",
+    "ohsscssso",
+    "ohsssssso",
+    "ohsssssso",
+    "ooooooooo",
+    "gogggggog",
+];
+const STONE_COLORS = { o: "#2b2e36", s: "#9aa0ac", h: "#c9cdd6", c: "#4a4e59", g: "#2f6b3a" };
+
+function drawStone(cx, bottom) {
+    const px = 1.8, w = 9 * px, h = STONE_ART.length * px;
+    for (let r = 0; r < STONE_ART.length; r++) {
+        for (let c = 0; c < STONE_ART[r].length; c++) {
+            const color = STONE_COLORS[STONE_ART[r][c]];
+            if (!color) continue;
+            ctx.fillStyle = color;
+            ctx.fillRect(cx - w / 2 + c * px, bottom - h + r * px, px, px);
+        }
+    }
+}
+
+function drawGraves(now) {
+    const readableFrom = Math.max(0, graves.length - ENGINE_MARKERS);
+    const top = new Map(); // one stone per cell, newest on top
+    graves.forEach((g, i) => { if (g.x != null) top.set(g.x + "," + g.y, i); });
+    for (const i of top.values()) {
+        const g = graves[i];
+        const cx = g.x * TILE + TILE / 2, bottom = g.y * TILE + TILE;
+        ctx.globalAlpha = i >= readableFrom ? 1 : 0.55;
+        drawStone(cx - TILE * 0.42, bottom);
+        ctx.globalAlpha = 1;
+        if (g === selectedGrave) {
+            ctx.strokeStyle = "#ffd166";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(g.x * TILE, g.y * TILE, TILE, TILE);
+        }
+    }
+}
+
+// A death seen live: a soul rises from the cell and the heir's spot pulses.
+function drawSouls(now) {
+    for (const g of graves) {
+        if (g.x == null || !g.freshUntil || now > g.freshUntil) continue;
+        const p = 1 - (g.freshUntil - now) / FRESH_MS;
+        const cx = g.x * TILE + TILE / 2, cy = g.y * TILE + TILE / 2;
+        ctx.globalAlpha = Math.max(0, 1 - p);
+        ctx.fillStyle = "#e8f0ff";
+        ctx.beginPath();
+        ctx.arc(cx + Math.sin(p * 12) * 3, cy - p * TILE * 3, 4, Math.PI, 0);
+        ctx.lineTo(cx + Math.sin(p * 12) * 3 + 4, cy - p * TILE * 3 + 6);
+        ctx.lineTo(cx + Math.sin(p * 12) * 3 - 4, cy - p * TILE * 3 + 6);
+        ctx.fill();
+        ctx.strokeStyle = "#ffd166";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, TILE * (0.4 + ((p * 4) % 1)), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+    }
+}
+
+function addDeaths(rows, live) {
+    let added = false;
+    for (const [tick, vid, gen, x, y, words] of rows) {
+        const key = tick + ":" + vid;
+        if (graveKeys.has(key)) continue;
+        graveKeys.add(key);
+        graves.push({ tick, vid, gen, x, y, words, freshUntil: live ? performance.now() + FRESH_MS : 0 });
+        added = true;
+    }
+    if (!added) return;
+    graves.sort((a, b) => a.tick - b.tick);
+    while (graves.length > GRAVE_LIMIT) graveKeys.delete(graves[0].tick + ":" + graves.shift().vid);
+    renderGraveyard();
+}
+
+// The engine wraps last words as: Before dying, V7 said: "..."  -- show just what was said.
+function saidWords(words) {
+    const m = /^Before dying, V\d+ said: "([\s\S]*)"$/.exec(words);
+    return m ? "“" + m[1].replace(/^"+|"+$/g, "") + "”" : "died without a word";
+}
+
+function renderGraveyard() {
+    graveCountEl.textContent = graves.length ? `(last ${graves.length})` : "";
+    graveListEl.innerHTML = "";
+    const readableFrom = Math.max(0, graves.length - ENGINE_MARKERS);
+    for (let i = graves.length - 1; i >= 0; i--) {
+        const g = graves[i];
+        const div = document.createElement("div");
+        div.className = "grave" + (i >= readableFrom ? "" : " old") + (g === selectedGrave ? " selected" : "");
+        const head = document.createElement("div");
+        head.className = "graveHead";
+        head.textContent = `🪦 Villager ${g.vid} · generation ${g.gen} · tick ${g.tick}`;
+        const body = document.createElement("div");
+        body.className = "graveWords";
+        body.textContent = saidWords(g.words);
+        div.append(head, body);
+        div.addEventListener("click", () => selectGrave(g));
+        graveListEl.appendChild(div);
+    }
+}
+
+function selectGrave(g) {
+    selectedGrave = g === selectedGrave ? null : g;
+    renderGraveyard();
+    const el = graveListEl.querySelector(".selected");
+    if (el) el.scrollIntoView({ block: "nearest" });
+}
+
 // Event-type cue icons (small floating overlays -- "small visual cues" section of the
 // sprite sheet). Shown briefly above a villager when a new event involving them lands,
 // so a viewer can actually see cognition happening instead of just a static crowd.
@@ -123,6 +247,8 @@ const speedRange = document.getElementById("speedRange");
 const speedLabel = document.getElementById("speedLabel");
 const logEl = document.getElementById("log");
 const coinListEl = document.getElementById("coinList");
+const graveListEl = document.getElementById("graveList");
+const graveCountEl = document.getElementById("graveCount");
 const liveUrlEl = document.getElementById("liveUrl");
 const liveBtn = document.getElementById("liveBtn");
 const liveStatusEl = document.getElementById("liveStatus");
@@ -168,7 +294,7 @@ const activeArcs = []; // { from, to, expiresAt }
 // WS_BACKLOG_TICKS window (server-side), so these tiles would silently undercount on any
 // run past that window. The server keeps the real incremental total instead (supervisor.py
 // run_totals) and /status is polled every 30s to refresh them.
-const pulseStats = { MOMENT: 0, GOSSIP: 0, DREAM: 0, COINED: 0 };
+const pulseStats = { MOMENT: 0, GOSSIP: 0, DREAM: 0, COINED: 0, DEATHS: 0 };
 const speakCounts = new Map(); // vid -> events attributed to them (from what this tab has seen -- "most heard from" stays a since-connection approximation, unaffected by the totals fix)
 
 // One pending reconnect timer at a time; manual connects cancel it. A socket that was
@@ -207,6 +333,10 @@ function connectLive(url) {
     logEl.innerHTML = "";
     visualPos.clear();
     activeCues.clear();
+    graves = [];
+    graveKeys.clear();
+    selectedGrave = null;
+    renderGraveyard();
     renderCoinList();
     // pulseStats is NOT reset here anymore -- it's server-truth run totals (A2), not derived
     // from this connection's catch-up frame, so a reconnect shouldn't zero it back to 0.
@@ -216,6 +346,7 @@ function connectLive(url) {
     liveStatusEl.textContent = "connecting...";
     liveBtn.textContent = "Disconnect";
     socketWasOpen = false;
+    let firstDeathFrame = true; // the connect-time backlog is history, not news
     liveSocket = new WebSocket(url);
     liveSocket.onopen = () => {
         socketWasOpen = true;
@@ -245,6 +376,10 @@ function connectLive(url) {
         const msg = JSON.parse(ev.data);
         if (msg.heartbeat) return; // no tick change, nothing to render
         const tick = msg.tick;
+        if (msg.deaths) {
+            addDeaths(msg.deaths, !firstDeathFrame);
+            firstDeathFrame = false;
+        }
         if (msg.positions.length > 0) {
             const rows = msg.positions.map(
                 ([vid, x, y, holding, hunger, social, safety]) => ({ vid, x, y, holding, hunger, social, safety })
@@ -664,16 +799,31 @@ function drawArcs(now) {
 
 // ---- click-to-follow ----
 
+// hover a stone to read it without clicking
+canvas.addEventListener("mousemove", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const k = canvas.width / rect.width / TILE;
+    const x = Math.floor((e.clientX - rect.left) * k), y = Math.floor((e.clientY - rect.top) * k);
+    const g = [...graves].reverse().find((g) => g.x === x && g.y === y);
+    canvas.title = g ? `Villager ${g.vid}, generation ${g.gen}: ${saidWords(g.words)}` : "";
+});
+
 canvas.addEventListener("click", (e) => {
     if (!data) return;
     const rect = canvas.getBoundingClientRect();
-    const tx = (e.clientX - rect.left) / TILE;
-    const ty = (e.clientY - rect.top) / TILE;
+    const k = canvas.width / rect.width / TILE;
+    const tx = (e.clientX - rect.left) * k;
+    const ty = (e.clientY - rect.top) * k;
     // hit-test against visualPos (where sprites are actually drawn), nearest within ~1 tile
     let best = null, bestD = 1.1;
     for (const [vid, vp] of visualPos) {
         const d = Math.hypot(vp.x + 0.5 - tx, vp.y + 0.5 - ty);
         if (d < bestD) { bestD = d; best = vid; }
+    }
+    // a click on a stone with no villager on it opens that grave
+    if (best === null) {
+        const g = [...graves].reverse().find((g) => g.x === Math.floor(tx) && g.y === Math.floor(ty));
+        if (g) { selectGrave(g); return; }
     }
     setFocus(best); // empty-grass click -> null -> clears focus
 });
@@ -719,7 +869,7 @@ function updateFocusCard() {
 
 // ---- village pulse (run-so-far stats, served mode) ----
 
-const PULSE_TILES = [["MOMENT", "💭 moments"], ["GOSSIP", "🗣️ gossips"], ["DREAM", "🌙 dreams"], ["COINED", "✨ words coined"]];
+const PULSE_TILES = [["MOMENT", "💭 moments"], ["GOSSIP", "🗣️ gossips"], ["DREAM", "🌙 dreams"], ["COINED", "✨ words coined"], ["DEATHS", "🪦 deaths"]];
 
 function renderPulse() {
     if (pulseEl.classList.contains("hidden")) return;
@@ -766,6 +916,7 @@ async function pollStatus() {
             pulseStats.GOSSIP = s.run_totals.gossips;
             pulseStats.DREAM = s.run_totals.dreams;
             pulseStats.COINED = s.run_totals.coined;
+            pulseStats.DEATHS = s.run_totals.deaths || 0;
             renderPulse();
         }
     } catch {
@@ -831,8 +982,10 @@ function frame(now) {
     if (data) {
         drawGrid();
         drawDecorations();
+        drawGraves(now);
         drawVillagers(now, dt);
         drawArcs(now);
+        drawSouls(now);
     }
     lastFrameTime = now;
     requestAnimationFrame(frame);

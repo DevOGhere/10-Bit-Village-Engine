@@ -91,8 +91,47 @@ boot_ts = time.time()
 # on its own poll loop -- independent of any WS connection, so multiple simultaneous
 # spectators don't multiply the query load and totals never double-count.
 run_totals_lock = threading.Lock()
-run_totals = {"EXPERIENCE": 0, "HEARSAY": 0, "DREAM": 0, "coined": 0}
+run_totals = {"EXPERIENCE": 0, "HEARSAY": 0, "DREAM": 0, "coined": 0, "deaths": 0}
+GRAVE_BACKLOG = 100  # deaths replayed to a connecting spectator
 _totals_cursor = {"mem_id": 0, "coin_rowid": 0}
+
+
+def count_deaths():
+    """LifeEvents holds one row per death and is never pruned. Absent before the first engine boot."""
+    try:
+        con = sqlite3.connect(DB_PATH, timeout=1)
+        n = con.execute("SELECT COUNT(*) FROM LifeEvents").fetchone()[0]
+        con.close()
+        return n
+    except sqlite3.Error:
+        return None
+
+
+def read_deaths(last_rowid):
+    """New LifeEvents rows as [tick, vid, generation, x, y, last_words], newest GRAVE_BACKLOG at most.
+    last_rowid < 0 means a fresh spectator. Rows written before x/y existed fall back to the pre-tick
+    VillagerState snapshot (same cell), which only survives the engine's position-retention window;
+    past that x/y stay None and the viewer lists the death without a map marker."""
+    try:
+        con = sqlite3.connect(DB_PATH, timeout=1)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(LifeEvents)")}
+        xy = "x, y" if "x" in cols else "NULL, NULL"
+        rows = con.execute(
+            f"SELECT rowid, tick, villager_id, generation, {xy}, last_words FROM LifeEvents "
+            "WHERE rowid > ? ORDER BY rowid DESC LIMIT ?", (max(last_rowid, 0), GRAVE_BACKLOG)
+        ).fetchall()
+        out = []
+        for _, tick, vid, gen, x, y, words in reversed(rows):
+            if x is None:
+                pos = con.execute("SELECT pos_x, pos_y FROM VillagerState WHERE tick_id = ? AND villager_id = ?",
+                                  (tick, vid)).fetchone()
+                if pos:
+                    x, y = pos
+            out.append([tick, vid, gen, x, y, words])
+        con.close()
+    except sqlite3.Error:
+        return [], last_rowid
+    return out, (rows[0][0] if rows else last_rowid)
 
 
 def seed_run_totals():
@@ -451,8 +490,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 tick = row[0] if row else None
             except sqlite3.Error:
                 pass
+            deaths = count_deaths()
             with run_totals_lock:
+                if deaths is not None:
+                    run_totals["deaths"] = deaths
                 totals = {
+                    "deaths": run_totals["deaths"],
                     "moments": run_totals["EXPERIENCE"],
                     "gossips": run_totals["HEARSAY"],
                     "dreams": run_totals["DREAM"],
@@ -499,6 +542,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Sec-WebSocket-Accept", ws_accept_key(key))
         self.end_headers()
         last_tick = -1
+        last_death_rowid = -1
         # A2 (Run 2 Plan §A2): Run 1 replayed the FULL MemoryGraph history to every
         # connecting spectator -- harmless at launch, but an unbounded catch-up frame on a
         # long-lived run (Run 1 hit ~14MB at tick ~32k) only grows. Cap it the same way the
@@ -533,7 +577,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             while True:
                 state = read_live_state(last_tick, last_event_tick, last_coin_rowid, last_spread_rowid)
+                deaths, last_death_rowid = read_deaths(last_death_rowid)
+                if state is None and deaths:
+                    state = {"tick": last_tick, "positions": [], "events": [], "coinages": [], "adoptions": [],
+                             "_last_event_tick": last_event_tick, "_last_coin_rowid": last_coin_rowid,
+                             "_last_spread_rowid": last_spread_rowid}
                 if state is not None:
+                    state["deaths"] = deaths
                     last_tick = state["tick"]
                     last_event_tick = state.pop("_last_event_tick")
                     last_coin_rowid = state.pop("_last_coin_rowid")
