@@ -3,6 +3,7 @@
 
 const TYPE_NAMES = ["EXPERIENCE", "HEARSAY", "DREAM"];
 const TILE = 16;
+const SHARP = 2; // canvas pixels per drawing unit
 
 // Sprite assets (sliced from sprites/Gemini_Generated_Image_u06tuyu06tuyu06t.png, generated
 // 2026-06-15, never wired in until now). Color assigned by villager_id, not genome -- genome
@@ -75,6 +76,15 @@ function terrainAt(x, y) {
     if (WATER_CELLS.has(x + "," + y)) return "water";
     if (DIRT_ROWS.has(y)) return "dirt";
     return "grass";
+}
+
+// ---- ages (from the server's copy of the engine's death schedule) ----
+let life = null; // { lifespan, phases[100] }
+function ageOf(vid) {
+    if (!life) return null;
+    const t = currentTick + life.phases[vid];
+    const age = t % life.lifespan;
+    return { age, left: life.lifespan - age, generation: Math.floor(t / life.lifespan) };
 }
 
 // ---- graveyard ----
@@ -153,6 +163,40 @@ function drawSouls(now) {
     }
 }
 
+const deathCards = new Map(); // "tick:vid" -> { node, heard }
+function isWitnessEvent(type, actor, importance, text) {
+    return type === 0 && importance === 2000 &&
+        (text.startsWith(`Before dying, V${actor} said`) || text === `V${actor} died without a word.`);
+}
+function deathCard(tick, vid, words) {
+    const key = tick + ":" + vid;
+    let card = deathCards.get(key);
+    if (card) return card;
+    const node = document.createElement("div");
+    node.className = "event DEATH new";
+    const head = document.createElement("div");
+    head.className = "eventHead";
+    head.textContent = `🪦 Villager ${vid} died`;
+    const heard = document.createElement("span");
+    heard.className = "via";
+    head.appendChild(heard);
+    const body = document.createElement("div");
+    body.className = "bubble";
+    body.textContent = saidWords(words);
+    node.append(head, body);
+    node.dataset.vid = vid;
+    node.addEventListener("click", () => {
+        const g = graves.find((g) => g.tick === tick && g.vid === vid);
+        if (g && g !== selectedGrave) selectGrave(g);
+    });
+    if (focusVid !== null && vid !== focusVid) node.classList.add("filtered");
+    logEl.insertBefore(node, logEl.firstChild);
+    card = { node, heardEl: heard, heard: 0 };
+    deathCards.set(key, card);
+    if (deathCards.size > 200) deathCards.delete(deathCards.keys().next().value);
+    return card;
+}
+
 function addDeaths(rows, live) {
     let added = false;
     for (const [tick, vid, gen, x, y, words] of rows) {
@@ -161,6 +205,7 @@ function addDeaths(rows, live) {
         graveKeys.add(key);
         graves.push({ tick, vid, gen, x, y, words, freshUntil: live ? performance.now() + FRESH_MS : 0 });
         added = true;
+        if (live) deathCard(tick, vid, words);
     }
     if (!added) return;
     graves.sort((a, b) => a.tick - b.tick);
@@ -199,6 +244,64 @@ function selectGrave(g) {
     renderGraveyard();
     const el = graveListEl.querySelector(".selected");
     if (el) el.scrollIntoView({ block: "nearest" });
+    loadJourney();
+}
+
+function line(cls, text) {
+    const d = document.createElement("div");
+    d.className = cls;
+    d.textContent = text; // model-written text: never innerHTML
+    return d;
+}
+
+async function loadJourney() {
+    const g = selectedGrave;
+    if (!g || location.protocol === "file:") return renderJourney(null);
+    try {
+        const r = await fetch(`/lineage?tick=${g.tick}&vid=${g.vid}`);
+        const j = await r.json();
+        if (g === selectedGrave && r.ok) renderJourney(g, j);
+    } catch { /* next refresh retries */ }
+}
+
+function renderJourney(g, j) {
+    journeyEl.innerHTML = "";
+    journeyEl.classList.toggle("hidden", !g);
+    if (!g) return;
+    const close = document.createElement("button");
+    close.textContent = "✕";
+    close.className = "close";
+    close.addEventListener("click", () => selectGrave(g));
+    journeyEl.append(close, line("graveHead", `After Villager ${g.vid} died (tick ${g.tick})`), line("graveWords", saidWords(g.words)));
+    if (j.pruned) return journeyEl.append(line("graveHead", "Too old: the record of who retold it has been archived."));
+    if (!j.witnesses) return journeyEl.append(line("graveHead", "Nobody was close enough to hear."));
+    const held = j.holders == null ? "" : ` · ${j.holders} villager(s) still held it or a retelling at the last checkpoint`;
+    journeyEl.append(line("graveHead", `Heard by ${j.witnesses} · retold ${j.retellings} time(s) · furthest hop ${j.max_hop}${held}`));
+    for (const [tick, hop, src, dst, text] of j.steps) {
+        const step = line("step", "");
+        step.append(line("graveHead", `tick ${tick} · hop ${hop} · V${src} → V${dst}`), line("graveWords", text));
+        journeyEl.appendChild(step);
+    }
+}
+
+async function loadSayings() {
+    try {
+        const r = await fetch("/sayings");
+        if (!r.ok) return;
+        const { sayings } = await r.json();
+        sayingsEl.innerHTML = "";
+        for (const [tick, vid, words, count, after, hop] of sayings) {
+            const div = line("grave", "");
+            div.append(line("graveHead", `V${vid} · retold ${count}× · latest ${after.toLocaleString()} ticks after death · hop ${hop}`),
+                       line("graveWords", saidWords(words)));
+            div.addEventListener("click", () => {
+                const g = graves.find((g) => g.tick === tick && g.vid === vid)
+                    || { tick, vid, words, gen: 0, x: null, y: null };
+                if (g !== selectedGrave) selectGrave(g);
+            });
+            sayingsEl.appendChild(div);
+        }
+    } catch { /* next refresh retries */ }
 }
 
 // Event-type cue icons (small floating overlays -- "small visual cues" section of the
@@ -249,6 +352,9 @@ const logEl = document.getElementById("log");
 const coinListEl = document.getElementById("coinList");
 const graveListEl = document.getElementById("graveList");
 const graveCountEl = document.getElementById("graveCount");
+const focusAgeEl = document.getElementById("focusAge");
+const journeyEl = document.getElementById("journey");
+const sayingsEl = document.getElementById("sayings");
 const liveUrlEl = document.getElementById("liveUrl");
 const liveBtn = document.getElementById("liveBtn");
 const liveStatusEl = document.getElementById("liveStatus");
@@ -335,7 +441,9 @@ function connectLive(url) {
     activeCues.clear();
     graves = [];
     graveKeys.clear();
+    deathCards.clear();
     selectedGrave = null;
+    renderJourney(null);
     renderGraveyard();
     renderCoinList();
     // pulseStats is NOT reset here anymore -- it's server-truth run totals (A2), not derived
@@ -376,6 +484,7 @@ function connectLive(url) {
         const msg = JSON.parse(ev.data);
         if (msg.heartbeat) return; // no tick change, nothing to render
         const tick = msg.tick;
+        if (msg.life) life = msg.life;
         if (msg.deaths) {
             addDeaths(msg.deaths, !firstDeathFrame);
             firstDeathFrame = false;
@@ -471,8 +580,8 @@ speedRange.addEventListener("input", () => {
 });
 
 function load() {
-    canvas.width = data.meta.grid_w * TILE;
-    canvas.height = data.meta.grid_h * TILE;
+    canvas.width = data.meta.grid_w * TILE * SHARP;
+    canvas.height = data.meta.grid_h * TILE * SHARP;
 
     positionsByTick = new Map();
     for (const [tick, vid, x, y, holding, hunger, social, safety] of data.positions) {
@@ -505,7 +614,14 @@ function villagerColorName(vid) {
 
 function tilePattern(tile, cache) {
     if (tile && tile.complete && tile.naturalWidth > 0) {
-        if (!cache.pattern) cache.pattern = ctx.createPattern(tile, "repeat");
+        if (!cache.pattern) {
+            // crop inside the sheet's border to a 80x32 block (a multiple of TILE)
+            const c = document.createElement("canvas");
+            c.width = 80;
+            c.height = 32;
+            c.getContext("2d").drawImage(tile, 6, 3, 80, tile.naturalHeight - 6, 0, 0, 80, 32);
+            cache.pattern = ctx.createPattern(c, "repeat");
+        }
         return cache.pattern;
     }
     return null;
@@ -531,13 +647,13 @@ function drawGrid() {
     for (let x = 0; x <= data.meta.grid_w; x++) {
         ctx.beginPath();
         ctx.moveTo(x * TILE + 0.5, 0);
-        ctx.lineTo(x * TILE + 0.5, canvas.height);
+        ctx.lineTo(x * TILE + 0.5, data.meta.grid_h * TILE);
         ctx.stroke();
     }
     for (let y = 0; y <= data.meta.grid_h; y++) {
         ctx.beginPath();
         ctx.moveTo(0, y * TILE + 0.5);
-        ctx.lineTo(canvas.width, y * TILE + 0.5);
+        ctx.lineTo(data.meta.grid_w * TILE, y * TILE + 0.5);
         ctx.stroke();
     }
 }
@@ -607,6 +723,13 @@ function drawVillagers(now, dt) {
             ctx.ellipse(cx, vp.y * TILE + TILE - 1, TILE * 0.55, TILE * 0.28, 0, 0, Math.PI * 2);
             ctx.stroke();
         }
+        const a = ageOf(v.vid);
+        const newborn = a && a.generation > 0 && a.age < life.lifespan * 0.05;
+        const dying = a && a.left < life.lifespan * 0.04;
+        const size = newborn ? 0.7 : 1;
+        const w = spriteW * size, h = spriteH * size;
+        const top = cy + spriteH * 0.25 - h; // feet stay put whatever the size
+        ctx.globalAlpha = dying ? 0.55 : 1;
         const sprite = (v.holding && eatingSprites[colorName]) ? eatingSprites[colorName] : villagerSprites[colorName];
         if (sprite && sprite.complete && sprite.naturalWidth > 0) {
             if (walking) {
@@ -616,10 +739,10 @@ function drawVillagers(now, dt) {
                 ctx.translate(cx, cy);
                 ctx.scale(scaleX, scaleY);
                 ctx.translate(-cx, -cy);
-                ctx.drawImage(sprite, cx - spriteW / 2, cy - spriteH * 0.75, spriteW, spriteH);
+                ctx.drawImage(sprite, cx - w / 2, top, w, h);
                 ctx.restore();
             } else {
-                ctx.drawImage(sprite, cx - spriteW / 2, cy - spriteH * 0.75, spriteW, spriteH);
+                ctx.drawImage(sprite, cx - w / 2, top, w, h);
             }
         } else {
             // fallback dot until sprites load
@@ -628,6 +751,7 @@ function drawVillagers(now, dt) {
             ctx.arc(cx, cy, TILE * 0.32, 0, Math.PI * 2);
             ctx.fill();
         }
+        ctx.globalAlpha = 1;
         if (v.holding && !eatingSprites[colorName]) {
             // purple has no distinct eating pose in the source sheet -- keep the old dot cue
             ctx.fillStyle = "#ffd166";
@@ -713,6 +837,12 @@ function renderEvents() {
         // because content below the insertion point doesn't move.
         const newOnes = eventsSorted.slice(renderedLogCount);
         for (const [tick, vid, actor, type, depth, importance, text] of newOnes) {
+            if (isWitnessEvent(type, actor, importance, text)) {
+                const card = deathCard(tick, actor, text);
+                card.heard += 1;
+                card.heardEl.textContent = `heard by ${card.heard}`;
+                continue;
+            }
             const div = buildEventNode(tick, vid, actor, type, depth, importance, text, false);
             div.classList.add("new");
             if (focusVid !== null && vid !== focusVid) div.classList.add("filtered");
@@ -802,7 +932,7 @@ function drawArcs(now) {
 // hover a stone to read it without clicking
 canvas.addEventListener("mousemove", (e) => {
     const rect = canvas.getBoundingClientRect();
-    const k = canvas.width / rect.width / TILE;
+    const k = canvas.width / SHARP / rect.width / TILE;
     const x = Math.floor((e.clientX - rect.left) * k), y = Math.floor((e.clientY - rect.top) * k);
     const g = [...graves].reverse().find((g) => g.x === x && g.y === y);
     canvas.title = g ? `Villager ${g.vid}, generation ${g.gen}: ${saidWords(g.words)}` : "";
@@ -811,7 +941,7 @@ canvas.addEventListener("mousemove", (e) => {
 canvas.addEventListener("click", (e) => {
     if (!data) return;
     const rect = canvas.getBoundingClientRect();
-    const k = canvas.width / rect.width / TILE;
+    const k = canvas.width / SHARP / rect.width / TILE;
     const tx = (e.clientX - rect.left) * k;
     const ty = (e.clientY - rect.top) * k;
     // hit-test against visualPos (where sprites are actually drawn), nearest within ~1 tile
@@ -846,6 +976,9 @@ function setFocus(vid) {
 
 function updateFocusCard() {
     if (focusVid === null) return;
+    const a = ageOf(focusVid);
+    focusAgeEl.textContent = a
+        ? `generation ${a.generation} · age ${a.age.toLocaleString()} ticks · dies in ${a.left.toLocaleString()}` : "";
     const row = latestPositions.find((v) => v.vid === focusVid);
     if (row) {
         // needs are engine fixed-point satiety values: 100000 = fully met (types.h
@@ -939,6 +1072,8 @@ if (!introSeen) introOverlayEl.classList.remove("hidden");
 if (location.protocol !== "file:") {
     pollStatus();
     setInterval(pollStatus, 30000);
+    loadSayings();
+    setInterval(() => { loadSayings(); loadJourney(); }, 60000);
     // Served by the Space = public exhibit: the file picker, raw WS URL and connect
     // button are local-dev plumbing (auto-connect already handles the live feed) --
     // swap them for identity + the village pulse. file:// keeps the dev tooling.
@@ -980,6 +1115,8 @@ function frame(now) {
         render();
     }
     if (data) {
+        ctx.setTransform(SHARP, 0, 0, SHARP, 0, 0);
+        ctx.imageSmoothingEnabled = false;
         drawGrid();
         drawDecorations();
         drawGraves(now);

@@ -30,21 +30,25 @@
         <div class="needRow"><span class="needLabel">🍎 food</span><div class="bar"><div class="fill" id="barHunger"></div></div></div>
         <div class="needRow"><span class="needLabel">💬 company</span><div class="bar"><div class="fill" id="barSocial"></div></div></div>
         <div class="needRow"><span class="needLabel">🛡️ safety</span><div class="bar"><div class="fill" id="barSafety"></div></div></div>
+        <div id="focusAge"></div>
         <div id="focusLast"></div>
     </div>
     <h2>Graveyard <span id="graveCount"></span></h2>
     <div id="graveList"></div>
+    <h2>Last words that travel</h2>
+    <div id="sayings"></div>
     <h2>Village group chat</h2>
     <div id="log"></div>
     <h2>Coined words (adopted)</h2>
     <div id="coinList"></div>
 </div>
 <div id="main">
+    <div id="journey" class="hidden"></div>
     <div id="statusBar">
         <span id="statusWorld">…</span>
         <button id="helpBtn" title="What am I watching?">?</button>
     </div>
-    <canvas id="canvas" width="512" height="384"></canvas>
+    <canvas id="canvas" width="1024" height="768"></canvas>
     <div id="controls">
         <button id="playBtn">Play</button>
         <input type="range" id="scrub" min="0" max="0" value="0">
@@ -86,7 +90,7 @@
         </p>
         <p><strong>Villagers die.</strong> Each one has a fixed lifespan. Its last words are heard
         by whoever is nearby, and a newborn heir with a slightly different personality takes its place
-        with an empty memory. 🪦 Hover or click a stone to read it. Bright stones are the newest 12,
+        with an empty memory. 🪦 Hover or click a stone to read it. Click a stone to follow what happened to its words. Newborn heirs are drawn small, the nearly dead pale. Bright stones are the newest 12,
         which villagers can still read; faded ones are kept here only for you.</p>
         <p>Click a villager to follow it. Blue arcs show gossip moving between minds.
         Go easy on the expectations: this world runs in weeks, not minutes.</p>

@@ -46,6 +46,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 PORT = int(os.environ.get("PORT", 7860))
@@ -93,6 +94,11 @@ boot_ts = time.time()
 run_totals_lock = threading.Lock()
 run_totals = {"EXPERIENCE": 0, "HEARSAY": 0, "DREAM": 0, "coined": 0, "deaths": 0}
 GRAVE_BACKLOG = 100  # deaths replayed to a connecting spectator
+# Back up on a timer from inside the Space, so backups do not depend on the GitHub Actions ping
+# (which GitHub disables after 60 quiet days). The ping, while alive, makes this a no-op.
+SELF_BACKUP_S = int(os.environ.get("TBV_SELF_BACKUP_S", 6 * 3600))
+backup_lock = threading.Lock()
+restore_unsafe = False  # a restore that failed (not "nothing to restore") must not be overwritten
 _totals_cursor = {"mem_id": 0, "coin_rowid": 0}
 
 
@@ -188,6 +194,93 @@ def gh_request(method, url, data=None, headers=None, raw=False):
         return resp.status, resp.read()
 
 
+def self_backup_loop():
+    while True:
+        time.sleep(min(SELF_BACKUP_S, 300))
+        if time.time() - (last_backup_ts or boot_ts) < SELF_BACKUP_S:
+            continue
+        try:
+            ok, info = locked_backup()
+            print(f"self-backup: ok={ok} {info}", flush=True)
+        except Exception as e:  # a failed backup must never kill this thread
+            print(f"self-backup: failed, will retry: {e}", flush=True)
+
+
+def locked_backup():
+    with backup_lock:  # the timer and POST /backup share one staging file and marker
+        return do_backup()
+
+
+# ---- villager ages: mirrors engine world.h splitmix64_avalanche / life_phase ------------
+def life_info():
+    if os.environ.get("TBV_FIX_MORTALITY") != "1":
+        return None
+    try:
+        lifespan = int(os.environ.get("TBV_LIFESPAN", ""))
+    except ValueError:
+        lifespan = 0
+    lifespan = lifespan if lifespan >= 500 else 7000
+    mask = (1 << 64) - 1
+
+    def mix(z):
+        z = ((z ^ (z >> 30)) * 0xbf58476d1ce4e5b9) & mask
+        z = ((z ^ (z >> 27)) * 0x94d049bb133111eb) & mask
+        return z ^ (z >> 31)
+
+    return {"lifespan": lifespan, "phases": [mix(v + 0xA0000) % lifespan for v in range(100)]}
+
+
+# ---- what happened to a villager's last words --------------------------------------------
+# Each witness's copy is its own lineage root (origin_mem_id), and every retelling keeps that
+# root, so this follows recorded provenance rather than matching text.
+WITNESS_SQL = "type = 0 AND importance = 2000 AND (text LIKE 'Before dying, V%' OR text LIKE 'V% died without a word.')"
+
+
+def read_lineage(tick, vid):
+    con = sqlite3.connect(DB_PATH, timeout=2)
+    try:
+        wit = con.execute(f"SELECT villager_id, origin_mem_id FROM MemoryGraph WHERE tick = ? AND actor_id = ? AND {WITNESS_SQL}",
+                          (tick, vid)).fetchall()
+        if not wit:
+            oldest = con.execute("SELECT MIN(tick) FROM MemoryGraph").fetchone()[0]
+            return {"witnesses": 0, "pruned": oldest is not None and tick < oldest, "retellings": 0, "steps": []}
+        ids = [w[1] for w in wit]
+        marks = ",".join("?" * len(ids))
+        total, max_hop = con.execute(f"SELECT COUNT(*), MAX(hop) FROM HearsayChain WHERE origin_mem_id IN ({marks})", ids).fetchone()
+        steps = con.execute(f"SELECT tick, hop, src_villager, dst_villager, outbound_text FROM HearsayChain "
+                            f"WHERE origin_mem_id IN ({marks}) ORDER BY tick DESC LIMIT 30", ids).fetchall()
+        holders = None
+        ck = con.execute("SELECT tick FROM EngineCheckpoint LIMIT 1").fetchone()
+        if ck and ck[0] > tick:
+            holders = con.execute(f"SELECT COUNT(DISTINCT villager_id) FROM CheckpointMemory WHERE origin_mem_id IN ({marks})",
+                                  ids).fetchone()[0]
+        return {"witnesses": len(wit), "pruned": False, "retellings": total, "max_hop": max_hop or 0,
+                "holders": holders, "steps": [list(s) for s in reversed(steps)]}
+    finally:
+        con.close()
+
+
+_sayings_cache = {"at": 0.0, "rows": []}
+
+
+def read_sayings():
+    """Last words still being retold longest after their speaker died. Cached: it scans two tables."""
+    if time.time() - _sayings_cache["at"] < 60:
+        return _sayings_cache["rows"]
+    con = sqlite3.connect(DB_PATH, timeout=2)
+    try:
+        rows = con.execute(
+            "SELECT m.tick, m.actor_id, m.text, COUNT(*), MAX(h.tick) - m.tick, MAX(h.hop) "
+            f"FROM (SELECT tick, actor_id, text, origin_mem_id FROM MemoryGraph WHERE {WITNESS_SQL} "
+            "      AND text LIKE 'Before dying%') m "
+            "JOIN HearsayChain h ON h.origin_mem_id = m.origin_mem_id "
+            "GROUP BY m.tick, m.actor_id ORDER BY 5 DESC, 4 DESC LIMIT 5").fetchall()
+    finally:
+        con.close()
+    _sayings_cache.update(at=time.time(), rows=[list(r) for r in rows])
+    return _sayings_cache["rows"]
+
+
 def restore_on_boot():
     """Pull the newest backup-* release's village.db asset into CWD. No-op on first-ever boot."""
     if not TOKEN:
@@ -206,10 +299,14 @@ def restore_on_boot():
     try:
         _, body = gh_request("GET", f"{API}/releases?per_page=20")
     except urllib.error.HTTPError as e:
-        print(f"restore: API error {e.code}, fresh boot", flush=True)
+        global restore_unsafe
+        restore_unsafe = True
+        print(f"restore: API error {e.code}, fresh boot (self-backup disabled for this boot)", flush=True)
         return
     releases = json.loads(body)
-    release = next((r for r in releases if r.get("tag_name", "").startswith(BACKUP_PREFIX)), None)
+    # a release whose upload failed has no asset: step back to the newest one that does
+    release = next((r for r in releases if r.get("tag_name", "").startswith(BACKUP_PREFIX)
+                    and any(a["name"] == "village.db" for a in r.get("assets", []))), None)
     if release is None:
         print(f"restore: no {BACKUP_PREFIX}* releases in the newest 20, fresh boot", flush=True)
         return
@@ -474,7 +571,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/health":
+        if self.path.startswith("/lineage?") or self.path == "/sayings":
+            try:
+                if self.path == "/sayings":
+                    self._json(200, {"sayings": read_sayings()})
+                else:
+                    q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                    self._json(200, read_lineage(int(q["tick"][0]), int(q["vid"][0])))
+            except (KeyError, ValueError, OverflowError):
+                self._json(400, {"error": "need integer tick and vid"})
+            except sqlite3.Error:
+                self._json(503, {"error": "database busy"})
+        elif self.path == "/health":
             alive = engine_proc is not None and engine_proc.poll() is None
             stale = (last_backup_ts is None) or (time.time() - last_backup_ts > STALE_AFTER_S)
             self._json(200 if alive else 503,
@@ -543,6 +651,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         last_tick = -1
         last_death_rowid = -1
+        life = life_info()  # sent once, with the first frame
         # A2 (Run 2 Plan §A2): Run 1 replayed the FULL MemoryGraph history to every
         # connecting spectator -- harmless at launch, but an unbounded catch-up frame on a
         # long-lived run (Run 1 hit ~14MB at tick ~32k) only grows. Cap it the same way the
@@ -584,6 +693,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                              "_last_spread_rowid": last_spread_rowid}
                 if state is not None:
                     state["deaths"] = deaths
+                    if life:
+                        state["life"], life = life, None
                     last_tick = state["tick"]
                     last_event_tick = state.pop("_last_event_tick")
                     last_coin_rowid = state.pop("_last_coin_rowid")
@@ -609,7 +720,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not BACKUP_TOKEN or not hmac.compare_digest(presented, expected):
                 self._json(401, {"error": "unauthorized"})
                 return
-            ok, info = do_backup()
+            ok, info = locked_backup()
             self._json(200 if ok else 500, {"ok": ok, "info": info})
         else:
             self._json(404, {"error": "not found"})
@@ -629,6 +740,8 @@ def main():
     except sqlite3.Error as e:
         print(f"supervisor: seed_run_totals failed (fresh boot, DB not created yet?): {e}", flush=True)
     threading.Thread(target=totals_poller, daemon=True).start()
+    if TOKEN and not restore_unsafe:
+        threading.Thread(target=self_backup_loop, daemon=True).start()
 
     def relay_term(signum, frame):
         if engine_proc and engine_proc.poll() is None:
