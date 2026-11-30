@@ -156,8 +156,8 @@ public:
     uint32_t next_mem_id = 0;       // monotonic, deterministic id source
     uint64_t task_seq_counter = 0;  // monotonic dispatch counter
 
-    // V4 Phase 2 RECORD: readable grave markers (newest last, capped). NOT checkpointed -- fine for
-    // scratch gate runs; a live --serve deploy must extend EngineCheckpoint first (gate item).
+    // V4 Phase 2 RECORD: readable grave markers (newest last, capped). Checkpointed in
+    // CheckpointGraves (db.cpp), so a live --serve restart keeps them.
     struct Grave { uint16_t x = 0, y = 0; uint64_t tick = 0; std::string text; };
     std::vector<Grave> graves;
     static constexpr size_t MAX_GRAVES = 12;

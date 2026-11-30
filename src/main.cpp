@@ -388,6 +388,21 @@ int main(int argc, char** argv) {
         };
         uint64_t d1, d2, m1, m2; bool h1, h2, w1, w2;
         run(d1, h1, w1, m1); run(d2, h2, w2, m2);
+        {   // last words must never nest across generations
+            tbv::WorldState w; w.init(seed);
+            for (uint32_t v = 0; v < tbv::MAX_VILLAGERS; ++v) {
+                tbv::MemoryEntry e; e.mem_id = w.next_mem_id++; e.tick = 0; e.actor_id = v; e.importance = 1500;
+                e.type = tbv::MemType::EXPERIENCE; e.origin_mem_id = e.mem_id; e.text = "The lake glows."; w.stores[v].add(e, 0);
+            }
+            size_t wills = 0, nested = 0;
+            for (w.current_tick = 1; w.current_tick <= 3000; ++w.current_tick) w.process_deaths();
+            for (uint32_t v = 0; v < tbv::MAX_VILLAGERS; ++v) for (const auto& m : w.stores[v].all()) {
+                size_t p = m.text.find("Before dying"); if (p == std::string::npos) continue;
+                ++wills; if (m.text.find("Before dying", p + 1) != std::string::npos) ++nested;
+            }
+            std::cout << (wills && !nested ? "✅" : "❌") << " last words never nest (" << nested << " nested of " << wills << ")\n";
+            if (!wills || nested) return 1;
+        }
         std::cout << "deaths over 3000 ticks (L=600): " << d1 << " (expect ~500), max/tick " << m1 << "\n";
         bool count_ok = d1 >= 480 && d1 <= 520;
         std::cout << (count_ok ? "✅" : "❌") << " death count ~ 100*3000/600\n";
@@ -572,16 +587,27 @@ int main(int argc, char** argv) {
             log_digest_snapshot(db_a, a, "ckg", seed); // proves WorldDigest end-to-end
 
             tbv::Database db_b(":memory:"); db_b.init_schema();
+            std::vector<tbv::WorldState::Grave> graves_at_k;
+            std::vector<uint16_t> genomes_at_k;
             {
                 tbv::WorldState b; b.init(seed); b.attach(&bridge, &db_b, "ckg");
                 while (b.current_tick < (uint64_t)K) b.tick();
                 db_b.save_checkpoint(b);
+                graves_at_k = b.graves;
+                for (uint32_t i = 0; i < tbv::MAX_VILLAGERS; ++i) genomes_at_k.push_back(b.genomes[i].pack());
                 // b is destroyed here (end of scope) — C must restore with zero shared memory.
             }
 
             tbv::WorldState c; c.init(seed); c.attach(&bridge, &db_b, "ckg");
             bool loaded = db_b.load_checkpoint(c);
             if (!loaded) { std::cout << "FAIL: load_checkpoint found no row for run_id\n"; return 1; }
+            bool state_ok = c.graves.size() == graves_at_k.size();
+            for (size_t i = 0; state_ok && i < graves_at_k.size(); ++i)
+                state_ok = c.graves[i].x == graves_at_k[i].x && c.graves[i].y == graves_at_k[i].y
+                        && c.graves[i].tick == graves_at_k[i].tick && c.graves[i].text == graves_at_k[i].text;
+            for (uint32_t i = 0; state_ok && i < tbv::MAX_VILLAGERS; ++i) state_ok = c.genomes[i].pack() == genomes_at_k[i];
+            std::cout << (state_ok ? "✅" : "❌") << " restore: graves (" << c.graves.size() << "/" << graves_at_k.size()
+                      << ") and genomes match at the checkpoint\n";
             while (c.current_tick < (uint64_t)N) c.tick();
             uint64_t hash_c = world_hash(c);
 
@@ -639,7 +665,7 @@ int main(int argc, char** argv) {
             std::cout << (tables_ok ? "✅ tables: all 4 always-firing MSG_062 tables non-empty\n"
                                      : "❌ tables: one or more MSG_062 tables empty\n");
 
-            return (restore_ok && canon_ok && tables_ok) ? 0 : 1;
+            return (state_ok && restore_ok && canon_ok && tables_ok) ? 0 : 1;
         } catch (const std::exception& e) {
             std::cout << "FAIL: " << e.what() << "\n";
             return 1;

@@ -106,6 +106,23 @@ void WorldState::tick() {
 //   3. HEIR respawns in place (same cell): empty store, fresh needs, no food, 1-bit genome flip.
 // All randomness is hash-seeded (no stream draws). Every wiped memory is logged as a belief death.
 // ============================================================================
+// A witness who later dies would otherwise quote the whole "Before dying, ..." wrapper again, nesting
+// one level per generation. Peel the wrappers so only the inherited saying is passed on.
+static std::string unwrap_last_words(std::string s) {
+    bool peeled = false;
+    while (s.rfind("Before dying, V", 0) == 0) {
+        size_t p = s.find("said: \"");
+        if (p == std::string::npos) break;
+        s.erase(0, p + 7);
+        peeled = true;
+    }
+    if (peeled) {
+        while (!s.empty() && s.front() == '"') s.erase(0, 1);
+        while (!s.empty() && s.back() == '"') s.pop_back();
+    }
+    return s;
+}
+
 void WorldState::process_deaths() {
     const uint32_t L = v3_flags().lifespan;
     for (uint32_t v = 0; v < MAX_VILLAGERS; ++v) {
@@ -113,7 +130,7 @@ void WorldState::process_deaths() {
 
         std::string words;
         if (const MemoryEntry* m = stores[v].most_salient(current_tick))
-            words = "Before dying, V" + std::to_string(v) + " said: \"" + v4_gist(m->text) + "\"";
+            words = "Before dying, V" + std::to_string(v) + " said: \"" + v4_gist(unwrap_last_words(m->text)) + "\"";
         else
             words = "V" + std::to_string(v) + " died without a word.";
 

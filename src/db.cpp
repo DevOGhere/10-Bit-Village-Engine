@@ -186,6 +186,16 @@ void Database::init_schema() {
         "   text TEXT,"
         "   PRIMARY KEY(run_id, seq)"
         ");"
+        // V4 RECORD: grave markers, oldest first (seq), so a restored village reads the same stones.
+        "CREATE TABLE IF NOT EXISTS CheckpointGraves ("
+        "   run_id TEXT,"
+        "   seq INTEGER,"
+        "   x INTEGER,"
+        "   y INTEGER,"
+        "   tick INTEGER,"
+        "   text TEXT,"
+        "   PRIMARY KEY(run_id, seq)"
+        ");"
         "CREATE TABLE IF NOT EXISTS CheckpointCoinedWords ("
         "   run_id TEXT,"
         "   term TEXT,"
@@ -507,6 +517,22 @@ void Database::save_checkpoint(const WorldState& w) {
     };
     del("EngineCheckpoint"); del("CheckpointMemory"); del("CheckpointAsyncQueue");
     del("CheckpointCoinedWords"); del("CheckpointTermAdopters");
+    del("CheckpointGraves");
+
+    for (size_t i = 0; i < w.graves.size(); ++i) {
+        const auto& g = w.graves[i];
+        sqlite3_stmt* stmt;
+        sqlite3_prepare_v2(db, "INSERT INTO CheckpointGraves (run_id, seq, x, y, tick, text) VALUES (?, ?, ?, ?, ?, ?);",
+                           -1, &stmt, nullptr);
+        sqlite3_bind_text(stmt, 1, w.run_id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 2, (int)i);
+        sqlite3_bind_int(stmt, 3, (int)g.x);
+        sqlite3_bind_int(stmt, 4, (int)g.y);
+        sqlite3_bind_int64(stmt, 5, (sqlite3_int64)g.tick);
+        sqlite3_bind_text(stmt, 6, g.text.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
 
     {
         const char* sql =
@@ -718,6 +744,23 @@ bool Database::load_checkpoint(WorldState& w) {
             const char* txt = (const char*)sqlite3_column_text(stmt, 12);
             t.text = txt ? txt : "";
             w.async_queue.push_back(std::move(t));
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    w.graves.clear();
+    {
+        const char* sql = "SELECT x, y, tick, text FROM CheckpointGraves WHERE run_id = ? ORDER BY seq ASC;";
+        sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr);
+        sqlite3_bind_text(stmt, 1, w.run_id.c_str(), -1, SQLITE_TRANSIENT);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            WorldState::Grave g;
+            g.x = (uint16_t)sqlite3_column_int(stmt, 0);
+            g.y = (uint16_t)sqlite3_column_int(stmt, 1);
+            g.tick = (uint64_t)sqlite3_column_int64(stmt, 2);
+            const char* txt = (const char*)sqlite3_column_text(stmt, 3);
+            g.text = txt ? txt : "";
+            w.graves.push_back(std::move(g));
         }
         sqlite3_finalize(stmt);
     }
